@@ -7,10 +7,7 @@ install-deps() {
   if [[ ${CI-} ]]; then
     args+=(--frozen-lockfile)
   fi
-  if [[ "$1" == "lib/vscode" ]]; then
-    args+=(--no-default-rc)
-  fi
-  # If there is no package.json then yarn will look upward and end up installing
+  # If there is no package.json then pnpm will look upward and end up installing
   # from the root resulting in an infinite loop (this can happen if you have not
   # checked out the submodule yet for example).
   if [[ ! -f "$1/package.json" ]]; then
@@ -18,8 +15,8 @@ install-deps() {
     exit 1
   fi
   pushd "$1"
-  echo "Installing dependencies for $PWD"
-  yarn "${args[@]}"
+  echo "Running 'pnpm ${args[*]}' in $PWD"
+  pnpm "${args[@]}"
   popd
 }
 

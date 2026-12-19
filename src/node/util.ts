@@ -9,7 +9,6 @@ import * as path from "path"
 import safeCompare from "safe-compare"
 import * as util from "util"
 import xdgBasedir from "xdg-basedir"
-import { vsRootPath } from "./constants"
 
 export interface Paths {
   data: string
@@ -87,20 +86,6 @@ export function getEnvPaths(platform = process.platform): Paths {
   }
 }
 
-/**
- * humanPath replaces the home directory in path with ~.
- * Makes it more readable.
- *
- * @param homedir - the home directory(i.e. `os.homedir()`)
- * @param path - a file path
- */
-export function humanPath(homedir: string, path?: string): string {
-  if (!path) {
-    return ""
-  }
-  return path.replace(homedir, "~")
-}
-
 export const generateCertificate = async (hostname: string): Promise<{ cert: string; certKey: string }> => {
   const certPath = path.join(paths.data, `${hostname.replace(/\./g, "_")}.crt`)
   const certKeyPath = path.join(paths.data, `${hostname.replace(/\./g, "_")}.key`)
@@ -152,11 +137,20 @@ export const generatePassword = async (length = 24): Promise<string> => {
   return buffer.toString("hex").substring(0, length)
 }
 
+const argon2HashOptions: argon2.HashOptions = {
+  hashLength: 32,
+  memoryCost: 1 << 16,
+  parallelism: 4,
+  timeCost: 3,
+  type: argon2.argon2id,
+  version: 0x13,
+}
+
 /**
  * Used to hash the password.
  */
 export const hash = async (password: string): Promise<string> => {
-  return await argon2.hash(password)
+  return await argon2.hash(password, argon2HashOptions)
 }
 
 /**
@@ -290,19 +284,24 @@ export async function isCookieValid({
   hashedPasswordFromArgs = "",
   passwordMethod,
 }: IsCookieValidArgs): Promise<boolean> {
-  let isValid = false
   switch (passwordMethod) {
     case "PLAIN_TEXT":
-      isValid = await isHashMatch(passwordFromArgs, cookieKey)
+      try {
+        if (argon2.needsRehash(cookieKey, argon2HashOptions)) {
+          return false
+        }
+        return isHashMatch(passwordFromArgs, cookieKey)
+      } catch {
+        // The cookie is client-controlled, so a value that looks like a hash
+        // but is malformed makes argon2 throw. That is just an invalid cookie.
+        return false
+      }
       break
     case "ARGON2":
     case "SHA256":
-      isValid = safeCompare(cookieKey, hashedPasswordFromArgs)
-      break
-    default:
-      break
+      return safeCompare(cookieKey, hashedPasswordFromArgs)
   }
-  return isValid
+  return false
 }
 
 /** Ensures that the input is sanitized by checking
@@ -517,31 +516,6 @@ export function isNodeJSErrnoException(error: unknown): error is NodeJS.ErrnoExc
 // TODO: Replace with proper templating system.
 export const escapeJSON = (value: cp.Serializable) => JSON.stringify(value).replace(/"/g, "&quot;")
 
-type AMDModule<T> = { [exportName: string]: T }
-
-/**
- * Loads AMD module, typically from a compiled VSCode bundle.
- *
- * @deprecated This should be gradually phased out as code-server migrates to lib/vscode
- * @param amdPath Path to module relative to lib/vscode
- * @param exportName Given name of export in the file
- */
-export const loadAMDModule = async <T>(amdPath: string, exportName: string): Promise<T> => {
-  // Set default remote native node modules path, if unset
-  process.env["VSCODE_INJECT_NODE_MODULE_LOOKUP_PATH"] =
-    process.env["VSCODE_INJECT_NODE_MODULE_LOOKUP_PATH"] || path.join(vsRootPath, "remote", "node_modules")
-
-  require(path.join(vsRootPath, "out/bootstrap-node")).injectNodeModuleLookupPath(
-    process.env["VSCODE_INJECT_NODE_MODULE_LOOKUP_PATH"],
-  )
-
-  const module = await new Promise<AMDModule<T>>((resolve, reject) => {
-    require(path.join(vsRootPath, "out/bootstrap-amd")).load(amdPath, resolve, reject)
-  })
-
-  return module[exportName] as T
-}
-
 /**
  * Split a string on the first equals.  The result will always be an array with
  * two items regardless of how many equals there are.  The second item will be
@@ -550,4 +524,19 @@ export const loadAMDModule = async <T>(amdPath: string, exportName: string): Pro
 export function splitOnFirstEquals(str: string): [string, string | undefined] {
   const split = str.split(/=(.+)?/, 2)
   return [split[0], split[1]]
+}
+
+/**
+ * Expand a leading `~` to the home directory.  The shell does this for
+ * command-line arguments but values from the config file are not expanded.
+ * `~user` forms are left alone.
+ */
+export function expandTilde(p: string): string {
+  if (p === "~") {
+    return os.homedir()
+  }
+  if (p.startsWith("~/") || p.startsWith(`~${path.sep}`)) {
+    return path.join(os.homedir(), p.slice(2))
+  }
+  return p
 }

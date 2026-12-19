@@ -35,7 +35,7 @@ export class HttpServer {
     return new Promise((resolve, reject) => {
       this.hs.on("error", reject)
 
-      this.hs.listen(0, "localhost", () => {
+      this.hs.listen(0, "127.0.0.1", () => {
         this.hs.off("error", reject)
         resolve()
 
@@ -70,6 +70,25 @@ export class HttpServer {
       })
     }
     return nodeFetch(address.toString(), opts)
+  }
+
+  /**
+   * rawGet requests the path exactly as given; unlike fetch() which will
+   * normalize it client-side.
+   */
+  public rawGet(path: string): Promise<number> {
+    const address = ensureAddress(this.hs, "http")
+    if (typeof address === "string") {
+      throw new Error("Cannot fetch socket path")
+    }
+    return new Promise((resolve, reject) => {
+      const req = http.request(address, { path, method: "GET" }, (res) => {
+        res.resume()
+        res.on("end", () => resolve(res.statusCode || 0))
+      })
+      req.on("error", reject)
+      req.end()
+    })
   }
 
   /**
